@@ -36,6 +36,18 @@ Kavya Labs is a fictional Bengaluru AI startup building an AI back-office for In
 
 The Week 1 waitlist form now saves to Postgres and has a loading state; those signups feed the analytics.
 
+## TaskFlow: per-user task dashboard (`/dashboard`)
+
+Every signed-in user gets their own task list, stored in Postgres (`tasks` table, scoped by `user_id`).
+
+- **Create task**: text input + button → server action `createTask` INSERTs a row for the logged-in user (blank / over-long titles rejected).
+- **Toggle complete**: each row's checkbox button → `toggleTask` flips `is_complete` and sets/clears `completed_at`, then revalidates `/dashboard`.
+- **Delete**: `deleteTask` removes the row.
+- **Live stats cards**: Total, Completed, Open and Completion % come from `COUNT(*)` and `COUNT(*) FILTER (WHERE is_complete = true)` on every request, so they change right after each action.
+- **Isolation**: every query and mutation has `WHERE user_id = $current_user`, so a user can never see or change another user's tasks (covered by e2e tests, including a forged task id).
+
+Code: `src/app/dashboard/actions.ts`, `src/app/dashboard/page.tsx`, `src/components/tasks/NewTaskForm.tsx`, `db/schema.sql`.
+
 ## Stack
 
 - Next.js 15 (App Router) + TypeScript + Tailwind CSS v4

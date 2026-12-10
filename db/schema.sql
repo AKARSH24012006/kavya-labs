@@ -68,3 +68,14 @@ CREATE TABLE IF NOT EXISTS admin_actions (
   target_email VARCHAR(255),
   created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- TaskFlow: each signed-in user's own tasks (dashboard)
+CREATE TABLE IF NOT EXISTS tasks (
+  id           SERIAL PRIMARY KEY,
+  user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  title        VARCHAR(200) NOT NULL CHECK (length(trim(title)) > 0),
+  is_complete  BOOLEAN NOT NULL DEFAULT false,
+  completed_at TIMESTAMPTZ,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS tasks_user_idx ON tasks (user_id, created_at DESC);

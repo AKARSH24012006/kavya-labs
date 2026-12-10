@@ -12,7 +12,7 @@ const ok = (name, cond, extra = "") => results.push(`${cond ? "PASS" : "FAIL"}  
 const one = async (sql, p = []) => (await db.query(sql, p)).rows[0];
 
 await db.connect();
-await db.query("TRUNCATE users, accounts, sessions, login_events, waitlist, admin_actions RESTART IDENTITY CASCADE");
+await db.query("TRUNCATE tasks, users, accounts, sessions, login_events, waitlist, admin_actions RESTART IDENTITY CASCADE");
 
 async function seedUser(name, email, role = "user", status = "active", daysAgo = 0) {
   const u = await one(
@@ -152,6 +152,53 @@ ok("audit entries show in recent activity", (await a.textContent("main")).includ
 const csv = await a.request.get(BASE + "/admin/users/export");
 const body = await csv.text();
 ok("admin CSV export downloads all users", csv.headers()["content-disposition"]?.includes("kavya-users-") && body.split("\n").length === 4, body.split("\n")[0]);
+
+// ---------- TaskFlow: create, toggle, stats, isolation ----------
+{
+  const tp = await page(memberCookie);
+  await tp.goto(BASE + "/dashboard");
+  const stat = async (label) => Number((await tp.locator(`[data-testid=stats] div:has(p:text-is("${label}")) p.font-display`).textContent()).replace(/\D/g, ""));
+  ok("empty task list shows zero stats", (await stat("Total tasks")) === 0 && (await tp.isVisible("text=No tasks yet")));
+  for (const t of ["Follow up on GST invoices", "Reply to Lakshmi's order", "Plan Diwali offer"]) {
+    await tp.fill("#task-title", t);
+    await tp.click('form[aria-label="Create a task"] button[type=submit]');
+    await tp.waitForSelector(`[data-testid=task]:has-text("${t}")`);
+  }
+  ok("create task saves to the database", (await one("SELECT count(*)::int c FROM tasks WHERE user_id = $1", [memberId])).c === 3);
+  ok("stats card counts new tasks", (await stat("Total tasks")) === 3 && (await stat("Open")) === 3);
+  await tp.click('button[aria-label="Mark \\"Plan Diwali offer\\" as done"]');
+  await tp.waitForSelector('button[aria-label="Mark \\"Plan Diwali offer\\" as not done"]');
+  const done = await one("SELECT is_complete, completed_at FROM tasks WHERE title = 'Plan Diwali offer'");
+  ok("toggle-complete persists is_complete + completed_at", done.is_complete === true && done.completed_at !== null);
+  ok("stats update after toggle", (await stat("Completed")) === 1 && (await stat("Open")) === 2 && (await stat("Completion")) === 33);
+  await tp.reload();
+  ok("completed state survives a reload", await tp.isVisible('button[aria-label="Mark \\"Plan Diwali offer\\" as not done"]'));
+  await tp.click('button[aria-label="Mark \\"Plan Diwali offer\\" as not done"]');
+  await tp.waitForSelector('button[aria-label="Mark \\"Plan Diwali offer\\" as done"]');
+  ok("toggle back clears completed_at", (await one("SELECT completed_at FROM tasks WHERE title = 'Plan Diwali offer'")).completed_at === null);
+  await tp.click('button[aria-label="Delete \\"Reply to Lakshmi\'s order\\""]');
+  await tp.waitForFunction(() => document.querySelectorAll("[data-testid=task]").length === 2);
+  ok("delete removes the task", (await one("SELECT count(*)::int c FROM tasks WHERE user_id = $1", [memberId])).c === 2);
+  await tp.fill("#task-title", "   ");
+  await tp.evaluate(() => document.querySelector("#task-title").removeAttribute("required"));
+  await tp.click('form[aria-label="Create a task"] button[type=submit]');
+  await tp.waitForSelector("#task-msg[role=alert]");
+  ok("blank task title is rejected", (await one("SELECT count(*)::int c FROM tasks WHERE user_id = $1", [memberId])).c === 2);
+  // another user's view: none of Lakshmi's tasks
+  const ap = await page(await sessionFor(adminId));
+  await ap.goto(BASE + "/dashboard");
+  ok("tasks are private to each user", (await ap.locator("[data-testid=task]").count()) === 0 && (await ap.isVisible("text=No tasks yet")));
+  // and the admin can't toggle Lakshmi's task by forging its id
+  const lakshmiTask = await one("SELECT id, is_complete FROM tasks WHERE user_id = $1 LIMIT 1", [memberId]);
+  await ap.evaluate((id) => { const i = document.createElement("input"); i.type = "hidden"; i.name = "id"; i.value = id; }, lakshmiTask.id);
+  await ap.fill("#task-title", "Admin's own task");
+  await ap.click('form[aria-label="Create a task"] button[type=submit]');
+  await ap.waitForSelector('[data-testid=task]:has-text("Admin")');
+  await ap.locator('[data-testid=task] form input[name=id]').first().evaluate((el, id) => (el.value = String(id)), lakshmiTask.id);
+  await ap.locator('[data-testid=task] form button').first().click();
+  await ap.waitForTimeout(1500);
+  ok("forged toggle on another user's task does nothing", (await one("SELECT is_complete FROM tasks WHERE id = $1", [lakshmiTask.id])).is_complete === lakshmiTask.is_complete);
+}
 
 // ---------- demo + layout ----------
 const d = await page();
